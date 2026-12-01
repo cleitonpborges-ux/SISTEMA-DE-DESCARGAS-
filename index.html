@@ -10,7 +10,7 @@
 <meta name="apple-mobile-web-app-title" content="Descargas">
 <link rel="manifest" href="manifest.json">
 <link rel="apple-touch-icon" href="icons/icon-192.png">
-<title>Sistema de Descargas - v27</title>
+<title>Sistema de Descargas - v1</title>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/exceljs/4.3.0/exceljs.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
@@ -568,6 +568,14 @@
       <div id="aviso-planilha-pendente" style="display:none; margin-top:8px; padding:10px 12px; background:#fff4e5; border:1.5px solid #e0a53c; border-radius:6px; font-size:13px; font-weight:700; color:#7a4a00; text-align:center;">
         ⚠️ PLANILHA ABERTA — POR FAVOR FECHE PARA LANÇAMENTO DOS DADOS!
       </div>
+      <!-- PLANILHA DE CAVACO DE EUCALIPTO -->
+      <div style="margin-top:12px; padding-top:10px; border-top:1px dashed var(--line); display:flex; align-items:center; justify-content:flex-end; gap:10px;">
+        <span style="flex:1; font-size:12px; font-weight:700; color:var(--muted);">Planilha do CAVACO DE EUCALIPTO</span>
+        <button id="btn-cavaco-auto" class="btn" style="white-space:nowrap; width:auto; font-size:12px; background:#fff; border:1.5px solid var(--primary); color:var(--primary); padding:9px 14px;" onclick="conectarPlanilhaCavaco()">🪵 Vincular Planilha de Cavaco</button>
+        <button id="btn-cavaco-desvincular" class="btn" style="display:none; white-space:nowrap; width:auto; font-size:12px; background:#fff; border:1.5px solid #c0392b; color:#c0392b; padding:9px 14px;" onclick="desvincularPlanilhaCavaco()">Desvincular Cavaco</button>
+      </div>
+      <div id="status-cavaco" style="margin-top:6px; font-size:11px; color:var(--muted); text-align:right;"></div>
+      <div id="aviso-cavaco-pendente" style="display:none; margin-top:8px; padding:10px 12px; background:#fff4e5; border:1.5px solid #e0a53c; border-radius:6px; font-size:13px; font-weight:700; color:#7a4a00; text-align:center;"></div>
     </div>
 
     <table id="tbl-historico" style="margin-top:28px;">
@@ -857,6 +865,24 @@ if (db_origens_conhecidas.length === 0 && db_cultivares_conhecidas.length === 0 
 let contador    = parseInt(localStorage.getItem(VERSAO_ATUAL + 'contador')) || 1;
 let currentEditId = null;
 let planilhaHandle = null; // referência ao arquivo .xlsx vinculado (aba ENTRADA)
+
+// ── Planilha separada do CAVACO DE EUCALIPTO ──
+// Cargas cujo produto é CAVACO DE EUCALIPTO vão para a planilha "Pesagem de Cavaco"
+// (Data, Placa, Peso Bruto, Tara) e NÃO para a aba ENTRADA. Os demais produtos seguem como sempre.
+const PRODUTO_CAVACO = 'CAVACO DE EUCALIPTO';
+function _ehCavaco(produto) {
+  const t = String(produto || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+  return t.startsWith('CAVACO');
+}
+let planilhaCavacoHandle = null;
+let planilhaCavacoPrecisaReconectar = false;
+let filaCavaco = _lsGet(VERSAO_ATUAL + 'filaCavaco', []);               // cargas de cavaco aguardando gravação
+let filaEdicoesCavaco = _lsGet(VERSAO_ATUAL + 'filaEdicoesCavaco', []); // correções/taras de cavaco aguardando gravação
+// Garante (uma única vez) que o produto exista na lista de produtos
+if (!_lsGet(VERSAO_ATUAL + 'cavaco_seed', false)) {
+  if (!db_produtos.some(_ehCavaco)) { db_produtos.push(PRODUTO_CAVACO); _lsSet('produtos', db_produtos); }
+  _lsSet('cavaco_seed', true);
+}
 let filaPendentePlanilha = _lsGet(VERSAO_ATUAL + 'filaPendentePlanilha', []); // registros aguardando gravação no arquivo
 let filaEdicoesPlanilha = _lsGet(VERSAO_ATUAL + 'filaEdicoesPlanilha', []);   // correções/taras aguardando gravação no arquivo
 
@@ -1329,7 +1355,9 @@ async function salvarEImprimir() {
   db_ultima_cultivar = o.cultivar;
   _lsSet('ultima_origem',   db_ultima_origem);
   _lsSet('ultima_cultivar', db_ultima_cultivar);
-  await salvarNaPlanilhaAutomatica(o);
+  // CAVACO DE EUCALIPTO vai para a planilha própria; os demais produtos para a aba ENTRADA
+  if (_ehCavaco(o.produto)) await salvarNaPlanilhaCavaco(o);
+  else await salvarNaPlanilhaAutomatica(o);
 
   sync(o);
   window.print();
@@ -1791,7 +1819,7 @@ function confirmarEdicao() {
     const nOr = document.getElementById('edit-origem-input').value.trim();
     const nCu = document.getElementById('edit-cultivar-input').value.trim();
     if(o.placa !== nP || o.produto !== nPr || o.umidade !== nU || o.bruto !== nB || o.origem !== nOr || o.cultivar !== nCu) { o.editado = true; }
-    const antes = { data: o.data, hora: o.hora, placa: o.placa, bruto: o.bruto, origem: o.origem, cultivar: o.cultivar, umidade: o.umidade };
+    const antes = { data: o.data, hora: o.hora, placa: o.placa, bruto: o.bruto, origem: o.origem, cultivar: o.cultivar, umidade: o.umidade, produto: o.produto };
     o.placa = nP; o.produto = nPr; o.umidade = nU; o.bruto = nB;
     o.origem = nOr; o.cultivar = nCu;
     o.tara = parseFloat(db_frota[nP]?.tara) || 0; o.liquido = o.bruto - o.tara;
@@ -1804,6 +1832,8 @@ function confirmarEdicao() {
 // Aplica na planilha vinculada a correção feita numa ordem no app.
 // "antes" = valores da ordem antes da edição (usados para achar a linha); "o" = ordem já editada.
 async function _aplicarEdicaoNaPlanilha(antes, o) {
+  // Se a carga é (ou era) cavaco, a correção segue o caminho da planilha de cavaco
+  if (_ehCavaco(antes.produto) || _ehCavaco(o.produto)) return _aplicarEdicaoCavaco(antes, o);
   if (!planilhaHandle) return; // nada vinculado — nada a fazer
 
   // Carga ainda na fila (nem foi gravada na planilha): só atualiza o registro pendente.
@@ -1896,6 +1926,11 @@ function _alterarTaraVeiculo(placa, novoValorStr) {
 // usuário escolhe aplicar retroativamente. As fórmulas de P.Líquido e demais
 // colunas já dependem de G, então recalculam sozinhas no Excel.
 async function _atualizarTaraNaPlanilha(placa, dataISO, novaTara) {
+  if (planilhaCavacoHandle) { // planilha de cavaco: atualiza a coluna Tara das linhas dessa placa/data
+    filaEdicoesCavaco.push({ tipo: 'tara', placa, dataISO, novaTara });
+    _lsSet('filaEdicoesCavaco', filaEdicoesCavaco);
+    processarFilaCavaco();
+  }
   if (!planilhaHandle) return; // nada vinculado — nada a fazer
   filaEdicoesPlanilha.push({ tipo: 'tara', placa, dataISO, novaTara });
   _lsSet('filaEdicoesPlanilha', filaEdicoesPlanilha);
@@ -2339,7 +2374,7 @@ function _xlSet(sheet, r, col, valor) {
 }
 
 // ── Acesso ao ZIP ──
-async function _xlsxCaminhoAba(zip, nomeAba) {
+async function _xlsxCaminhoAba(zip, nomeAba, aceitarPrimeira) {
   const wbF = zip.file('xl/workbook.xml'), relF = zip.file('xl/_rels/workbook.xml.rels');
   if (!wbF || !relF) throw new Error('Arquivo não parece ser uma planilha .xlsx válida.');
   const wbDoc  = new DOMParser().parseFromString(await wbF.async('string'), 'application/xml');
@@ -2347,6 +2382,7 @@ async function _xlsxCaminhoAba(zip, nomeAba) {
   let rid = null;
   const sheets = wbDoc.getElementsByTagName('sheet');
   for (let i = 0; i < sheets.length; i++) if (sheets[i].getAttribute('name') === nomeAba) rid = sheets[i].getAttribute('r:id');
+  if (!rid && aceitarPrimeira && sheets.length) rid = sheets[0].getAttribute('r:id'); // planilha de cavaco: se renomearam a aba, usa a primeira
   if (!rid) throw new Error('Aba "' + nomeAba + '" não encontrada no arquivo vinculado.');
   const rels = relDoc.getElementsByTagName('Relationship');
   for (let i = 0; i < rels.length; i++) {
@@ -2378,11 +2414,12 @@ async function _xlsxSharedStrings(zip) {
 
 // Abre o arquivo vinculado, deixa "editor(sheet, sst)" mexer nas células da aba ENTRADA
 // e grava de volta SÓ com essa aba trocada. Se o editor devolver false, nada é gravado.
-async function _xlsxEditarEntrada(editor) {
+async function _xlsxEditarEntrada(editor) { return _xlsxEditarAba(planilhaHandle, 'ENTRADA', editor, false); }
+async function _xlsxEditarAba(handle, nomeAba, editor, aceitarPrimeira) {
   if (typeof JSZip === 'undefined') throw new Error('Biblioteca JSZip não carregou (verifique a internet).');
-  const file = await planilhaHandle.getFile();
+  const file = await handle.getFile();
   const zip  = await JSZip.loadAsync(await file.arrayBuffer(), { createFolders: false });
-  const caminho = await _xlsxCaminhoAba(zip, 'ENTRADA');
+  const caminho = await _xlsxCaminhoAba(zip, nomeAba, aceitarPrimeira);
   const sheet   = _xlParseSheet(await zip.file(caminho).async('string'));
   const sst     = await _xlsxSharedStrings(zip);
 
@@ -2402,7 +2439,7 @@ async function _xlsxEditarEntrada(editor) {
   }
 
   const saida = await zip.generateAsync({ type: 'uint8array', compression: 'DEFLATE', compressionOptions: { level: 6 } });
-  const writable = await planilhaHandle.createWritable();
+  const writable = await handle.createWritable();
   await writable.write(saida);
   await writable.close();
   return resultado === undefined ? true : resultado;
@@ -2599,6 +2636,264 @@ async function processarFilaPlanilha() {
     _gravandoFila = false;
     _idsEmGravacao = new Set();
     if (_novaRodada) { _novaRodada = false; processarFilaPlanilha(); }
+  }
+}
+
+// ══════════════════════════════════════════════════════════════════
+// PLANILHA DE CAVACO DE EUCALIPTO  (aba "Pesagem de Cavaco")
+// ══════════════════════════════════════════════════════════════════
+// Colunas: A Data · B Placa · C Peso Bruto (kg) · D Tara (kg) · E Peso Líquido (fórmula, preservada)
+// Linhas de lançamento: 3 a 102 (a linha 103 é o PESO TOTAL e nunca é tocada).
+const CV_ABA = 'Pesagem de Cavaco', CV_PRIMEIRA = 3, CV_ULTIMA = 102;
+
+function _cvLinhaLivre(sheet) {
+  for (let r = CV_PRIMEIRA; r <= CV_ULTIMA; r++) {
+    if (!sheet.rows.has(r)) return null;
+    if (_xlVazia(sheet, r, 'A') && _xlVazia(sheet, r, 'B') && _xlVazia(sheet, r, 'C')) return r;
+  }
+  return null;
+}
+function _cvEscreverCargas(sheet, ordens) {
+  for (const o of ordens) {
+    const r = _cvLinhaLivre(sheet);
+    if (r === null) {
+      const e = new Error('Acabou a área de lançamentos da planilha de cavaco (linha ' + CV_ULTIMA + '). Insira mais linhas na planilha.');
+      e.codigo = 'FIM_AREA';
+      throw e;
+    }
+    const [ano, mes, dia] = o.data.split('-').map(Number);
+    _xlSet(sheet, r, 'A', _xlSerial(ano, mes, dia, 0, 0));      // Data
+    _xlSet(sheet, r, 'B', (o.placa || '').toUpperCase());       // Placa
+    _xlSet(sheet, r, 'C', Number(o.bruto) || 0);                // Peso Bruto
+    _xlSet(sheet, r, 'D', Number(o.tara) || 0);                 // Tara
+    // E (Peso Líquido) já tem fórmula e recalcula sozinha
+  }
+}
+function _cvDataIgual(serial, ano, mes, dia) {
+  if (typeof serial !== 'number') return false;
+  const p = _xlSerialPartes(serial);
+  return p.ano === ano && p.mes === mes && p.dia === dia;
+}
+// Acha a carga como ela ERA (data + placa + bruto) e grava os valores novos. Devolve a linha ou null.
+function _cvAplicarEdicao(sheet, sst, antes, o) {
+  const [ano, mes, dia] = antes.data.split('-').map(Number);
+  const placaAntes = (antes.placa || '').toUpperCase();
+  const brutoAntes = Number(antes.bruto) || 0;
+  for (let r = CV_PRIMEIRA; r <= CV_ULTIMA && sheet.rows.has(r); r++) {
+    if (_xlVazia(sheet, r, 'A')) continue;
+    const pl = String(_xlGet(sheet, sst, r, 'B') ?? '').toUpperCase();
+    const br = Number(_xlGet(sheet, sst, r, 'C')) || 0;
+    if (_cvDataIgual(_xlGet(sheet, sst, r, 'A'), ano, mes, dia) && pl === placaAntes && br === brutoAntes) {
+      _xlSet(sheet, r, 'B', (o.placa || '').toUpperCase());
+      _xlSet(sheet, r, 'C', Number(o.bruto) || 0);
+      _xlSet(sheet, r, 'D', Number(o.tara) || 0);
+      return r;
+    }
+  }
+  return null;
+}
+function _cvAplicarTara(sheet, sst, placa, dataISO, novaTara) {
+  const [ano, mes, dia] = dataISO.split('-').map(Number);
+  const placaAlvo = (placa || '').toUpperCase();
+  let n = 0;
+  for (let r = CV_PRIMEIRA; r <= CV_ULTIMA && sheet.rows.has(r); r++) {
+    if (_xlVazia(sheet, r, 'A')) continue;
+    const pl = String(_xlGet(sheet, sst, r, 'B') ?? '').toUpperCase();
+    if (pl === placaAlvo && _cvDataIgual(_xlGet(sheet, sst, r, 'A'), ano, mes, dia)) { _xlSet(sheet, r, 'D', Number(novaTara) || 0); n++; }
+  }
+  return n;
+}
+async function _gravarFilaCavaco(cargas, ops) {
+  const resultados = [];
+  await _xlsxEditarAba(planilhaCavacoHandle, CV_ABA, async (sheet, sst) => {
+    let alterou = false;
+    if (cargas.length) { _cvEscreverCargas(sheet, cargas); alterou = true; }
+    for (const op of ops) {
+      if (op.tipo === 'tara') {
+        const n = _cvAplicarTara(sheet, sst, op.placa, op.dataISO, op.novaTara);
+        resultados.push({ op, ok: n > 0, n });
+        if (n > 0) alterou = true;
+      } else {
+        const linha = _cvAplicarEdicao(sheet, sst, op.antes, op.o);
+        resultados.push({ op, ok: linha !== null, linha });
+        if (linha !== null) alterou = true;
+      }
+    }
+    if (!alterou) return false;
+  }, true);
+  return resultados;
+}
+
+// ── Interface / vínculo do arquivo ──
+function _atualizarBotoesCavaco() {
+  const vinc = !!planilhaCavacoHandle;
+  const bD = document.getElementById('btn-cavaco-desvincular');
+  const bV = document.getElementById('btn-cavaco-auto');
+  if (bD) bD.style.display = vinc ? '' : 'none';
+  if (bV) {
+    bV.style.display = (!vinc || planilhaCavacoPrecisaReconectar) ? '' : 'none';
+    bV.innerText = vinc ? '🪵 Reconectar Planilha de Cavaco' : '🪵 Vincular Planilha de Cavaco';
+  }
+}
+function _statusCavaco(msg, ok) {
+  const el = document.getElementById('status-cavaco');
+  if (el) { el.innerText = msg; el.style.color = ok ? '#1a7a4a' : 'var(--muted)'; }
+  _atualizarBotoesCavaco();
+}
+function _mostrarAvisoCavaco(msg) {
+  const b = document.getElementById('aviso-cavaco-pendente');
+  if (!b) return;
+  b.textContent = msg || '⚠️ PLANILHA DE CAVACO ABERTA — POR FAVOR FECHE PARA LANÇAMENTO DOS DADOS!';
+  b.style.display = 'block';
+}
+function _esconderAvisoCavaco() {
+  const b = document.getElementById('aviso-cavaco-pendente');
+  if (b) b.style.display = 'none';
+}
+
+async function restaurarPlanilhaCavaco() {
+  if (!('showOpenFilePicker' in window)) { _statusCavaco('Gravação automática indisponível neste navegador (use Chrome/Edge).', false); return; }
+  try {
+    const handle = await _idbGet('planilhaCavacoHandle');
+    if (!handle) { _statusCavaco('Nenhuma planilha de cavaco vinculada ainda.', false); return; }
+    planilhaCavacoHandle = handle;
+    const perm = await handle.queryPermission({ mode: 'readwrite' });
+    if (perm === 'granted') {
+      planilhaCavacoPrecisaReconectar = false;
+      _statusCavaco('🪵 Planilha de cavaco conectada: ' + handle.name, true);
+      processarFilaCavaco();
+    } else {
+      planilhaCavacoPrecisaReconectar = true;
+      _statusCavaco('⚠️ Clique em "Reconectar Planilha de Cavaco" para reconceder acesso a: ' + handle.name, false);
+    }
+  } catch (e) { _statusCavaco('Nenhuma planilha de cavaco vinculada ainda.', false); }
+}
+async function conectarPlanilhaCavaco() {
+  if (!('showOpenFilePicker' in window)) { showToast('Seu navegador não suporta esse recurso. Use Chrome ou Edge.'); return; }
+  try {
+    const salvo = await _idbGet('planilhaCavacoHandle').catch(() => null);
+    if (salvo) {
+      const perm = await salvo.requestPermission({ mode: 'readwrite' });
+      if (perm === 'granted') {
+        planilhaCavacoHandle = salvo; planilhaCavacoPrecisaReconectar = false;
+        _statusCavaco('🪵 Planilha de cavaco conectada: ' + salvo.name, true);
+        showToast('Planilha de cavaco reconectada!');
+        processarFilaCavaco();
+        return;
+      }
+    }
+    const novo = await _escolherArquivoPlanilha();
+    if (!novo) return;
+    planilhaCavacoHandle = novo; planilhaCavacoPrecisaReconectar = false;
+    await _idbSet('planilhaCavacoHandle', novo);
+    _statusCavaco('🪵 Planilha de cavaco conectada: ' + novo.name, true);
+    showToast('Planilha de cavaco vinculada!');
+    processarFilaCavaco();
+  } catch (e) {
+    if (e.name !== 'AbortError') { console.error(e); showToast('Não foi possível conectar a planilha de cavaco.'); }
+  }
+}
+async function desvincularPlanilhaCavaco() {
+  if (!planilhaCavacoHandle) return;
+  const nome = planilhaCavacoHandle.name || 'planilha';
+  const totalPend = filaCavaco.length + filaEdicoesCavaco.length;
+  const aviso = totalPend > 0 ? `\n\nAtenção: há ${totalPend} registro(s)/correção(ões) ainda não gravado(s). Eles ficam guardados e serão gravados quando você vincular uma planilha novamente.` : '';
+  if (!confirm(`Desvincular a planilha de cavaco "${nome}"?\n\nOs novos lançamentos de CAVACO DE EUCALIPTO deixarão de ser gravados nela.${aviso}`)) return;
+  try { await _idbDelete('planilhaCavacoHandle'); } catch (e) { console.error(e); }
+  planilhaCavacoHandle = null; planilhaCavacoPrecisaReconectar = false;
+  _esconderAvisoCavaco();
+  _statusCavaco('Nenhuma planilha de cavaco vinculada ainda.', false);
+  showToast('Planilha de cavaco desvinculada.');
+}
+
+// Coloca a carga na fila (persistida) e tenta gravar. Sem planilha vinculada a carga fica guardada
+// e é gravada assim que o arquivo for vinculado — nada se perde.
+async function salvarNaPlanilhaCavaco(o) {
+  filaCavaco.push({ ...o });
+  _lsSet('filaCavaco', filaCavaco);
+  if (!planilhaCavacoHandle) { _mostrarAvisoCavaco('⚠️ CARGA DE CAVACO GUARDADA — VINCULE A PLANILHA DE CAVACO (aba Histórico) PARA LANÇAR OS DADOS!'); return; }
+  await processarFilaCavaco();
+}
+
+// Correção feita numa carga no app. Trata também a troca de produto (cavaco ⇄ outro).
+async function _aplicarEdicaoCavaco(antes, o) {
+  const eraCav = _ehCavaco(antes.produto), ehCav = _ehCavaco(o.produto);
+  const idxFila = filaCavaco.findIndex(x => x.id === o.id);
+
+  if (eraCav && ehCav) {
+    if (idxFila >= 0 && !_cvIdsEmGravacao.has(o.id)) { // ainda não gravada: só atualiza o registro pendente
+      filaCavaco[idxFila] = { ...o }; _lsSet('filaCavaco', filaCavaco); return;
+    }
+    if (!planilhaCavacoHandle) return;
+    filaEdicoesCavaco.push({ tipo: 'edicao', antes: { ...antes }, o: { ...o } });
+    _lsSet('filaEdicoesCavaco', filaEdicoesCavaco);
+    await processarFilaCavaco();
+    return;
+  }
+  if (!eraCav && ehCav) { // virou cavaco: sai da fila da ENTRADA (se ainda pendente) e entra na de cavaco
+    if (!_idsEmGravacao.has(o.id)) {
+      filaPendentePlanilha = filaPendentePlanilha.filter(x => x.id !== o.id);
+      _lsSet('filaPendentePlanilha', filaPendentePlanilha);
+    }
+    await salvarNaPlanilhaCavaco({ ...o });
+    _statusCavaco('⚠️ Carga ' + (o.placa || '') + ' virou CAVACO: se ela já estava na aba ENTRADA, apague a linha antiga de lá manualmente.', false);
+    return;
+  }
+  // era cavaco e deixou de ser: sai da fila de cavaco (se pendente) e vai para a ENTRADA
+  if (idxFila >= 0 && !_cvIdsEmGravacao.has(o.id)) {
+    filaCavaco = filaCavaco.filter(x => x.id !== o.id);
+    _lsSet('filaCavaco', filaCavaco);
+  } else {
+    _statusCavaco('⚠️ Carga ' + (antes.placa || '') + ' deixou de ser CAVACO: apague a linha antiga na planilha de cavaco manualmente.', false);
+  }
+  await salvarNaPlanilhaAutomatica({ ...o });
+}
+
+let _gravandoCavaco = false, _novaRodadaCavaco = false, _cvIdsEmGravacao = new Set();
+async function processarFilaCavaco() {
+  if (_gravandoCavaco) { _novaRodadaCavaco = true; return; }
+  if (filaCavaco.length === 0 && filaEdicoesCavaco.length === 0) { _esconderAvisoCavaco(); return; }
+  if (!planilhaCavacoHandle) return;
+  _gravandoCavaco = true;
+  try {
+    const perm = await planilhaCavacoHandle.queryPermission({ mode: 'readwrite' });
+    if (perm !== 'granted') {
+      _mostrarAvisoCavaco('⚠️ CLIQUE EM RECONECTAR PLANILHA DE CAVACO PARA LANÇAR OS DADOS!');
+      planilhaCavacoPrecisaReconectar = true;
+      _statusCavaco('⚠️ Clique em "Reconectar Planilha de Cavaco" para reconceder acesso a: ' + (planilhaCavacoHandle.name || 'planilha'), false);
+      return;
+    }
+    const cargas = filaCavaco.slice(), ops = filaEdicoesCavaco.slice();
+    _cvIdsEmGravacao = new Set(cargas.map(c => c.id));
+    const resultados = await _gravarFilaCavaco(cargas, ops);
+
+    filaCavaco = filaCavaco.filter(x => !_cvIdsEmGravacao.has(x.id));
+    filaEdicoesCavaco = filaEdicoesCavaco.filter(x => !ops.includes(x));
+    _lsSet('filaCavaco', filaCavaco); _lsSet('filaEdicoesCavaco', filaEdicoesCavaco);
+    if (filaCavaco.length === 0 && filaEdicoesCavaco.length === 0) _esconderAvisoCavaco();
+
+    const hora = new Date().toLocaleTimeString('pt-BR');
+    const partes = [];
+    if (cargas.length) partes.push(cargas.length + ' pesagem(ns) de cavaco gravada(s)');
+    const edOk = resultados.filter(r => r.op.tipo === 'edicao' && r.ok);
+    if (edOk.length) partes.push(edOk.length === 1 ? 'Correção aplicada na linha ' + edOk[0].linha : edOk.length + ' correções aplicadas');
+    const taraOk = resultados.filter(r => r.op.tipo === 'tara' && r.ok);
+    if (taraOk.length) partes.push('Tara atualizada em ' + taraOk.reduce((a, r) => a + r.n, 0) + ' linha(s)');
+    const naoAchou = resultados.filter(r => r.op.tipo === 'edicao' && !r.ok);
+    let texto = partes.length ? '✅ ' + partes.join(' · ') + ' às ' + hora : '';
+    if (naoAchou.length) {
+      const lista = naoAchou.map(r => (r.op.antes.placa || '').toUpperCase() + ' ' + fmtInt(Number(r.op.antes.bruto) || 0) + ' kg').join('; ');
+      texto += (texto ? '  ' : '') + '⚠️ Correção não aplicada (não achei a carga na planilha de cavaco — ajuste manualmente): ' + lista;
+    }
+    _statusCavaco(texto || '✅ Planilha de cavaco em dia às ' + hora, naoAchou.length === 0);
+  } catch (e) {
+    console.error(e);
+    const msg = (e && e.message) ? e.message : String(e);
+    _mostrarAvisoCavaco(e && e.codigo === 'FIM_AREA' ? '⚠️ ' + msg.toUpperCase() : undefined);
+    _statusCavaco(planilhaCavacoHandle ? '🪵 Planilha de cavaco conectada: ' + planilhaCavacoHandle.name : '', true);
+  } finally {
+    _gravandoCavaco = false; _cvIdsEmGravacao = new Set();
+    if (_novaRodadaCavaco) { _novaRodadaCavaco = false; processarFilaCavaco(); }
   }
 }
 
@@ -2878,13 +3173,14 @@ setInterval(() => { document.getElementById('clock').innerText = new Date().toLo
 
 // Nova tentativa automática de gravação pendente:
 // 1) ao voltar para a aba do navegador (ex: depois de fechar o Excel)
-document.addEventListener('visibilitychange', () => { if (!document.hidden) processarFilaPlanilha(); });
+document.addEventListener('visibilitychange', () => { if (!document.hidden) { processarFilaPlanilha(); processarFilaCavaco(); } });
 // 2) ao focar a janela do navegador
-window.addEventListener('focus', () => processarFilaPlanilha());
+window.addEventListener('focus', () => { processarFilaPlanilha(); processarFilaCavaco(); });
 // 3) periodicamente, a cada 10s, como garantia extra
-setInterval(() => processarFilaPlanilha(), 10000);
+setInterval(() => { processarFilaPlanilha(); processarFilaCavaco(); }, 10000);
 
 restaurarPlanilhaAutomatica();
+restaurarPlanilhaCavaco();
 init();
 
 // Re-renderiza gráfico ao redimensionar janela
